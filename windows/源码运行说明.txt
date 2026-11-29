@@ -1,0 +1,56 @@
+WeChatNotifier Windows 版 —— 源码运行 / 打包说明
+================================================
+
+【目录结构】
+  app.py / src\app.py              托盘应用（PyQt5）
+  wx_notify.py / src\wx_notify.py  后台监听器（只读解密微信数据库）
+  tools\extract_keys.py            密钥提取脚本（Windows 专用）
+  tools\wcdb_key_tool_windows.py   密钥提取器（MIT，来自 TANGandXUE/wcdb-key-tool）
+  ..\shared\assets\cat_alpha\      240 张透明白猫 PNG 帧（与 macOS 共用）
+  ..\shared\assets\status_cat.png  托盘白猫图标（与 macOS 共用）
+  defaults\config.json             默认配置模板
+  build.spec                       PyInstaller 打包配置
+  一键打包.bat                      生成可分发 exe 目录
+  首次设置.bat                      提取微信数据库密钥
+  使用说明.txt                      给最终用户的使用说明
+
+
+【方式 A：直接跑源码（开发/调试）】
+  1. 安装 Python 3.10+（勾选 Add Python to PATH）
+  2. 在本目录打开命令行：
+       python -m venv .venv
+       .venv\Scripts\activate
+       pip install -r requirements.txt
+  3. 首次设置（提取密钥，建议管理员身份）：
+       python tools\extract_keys.py
+     若自动提取失败，可用其他工具导出 all_keys.json 后：
+       python tools\extract_keys.py --import 路径\all_keys.json
+  4. 启动托盘应用：
+       python src\app.py
+     此时监听脚本为 src\wx_notify.py，App 会自动调用它。
+     App 每 2.5 秒自动检查状态；微信已登录 + 密钥就绪 + 已选对象时
+     自动启动监听，无需再点「启动监听」。手动停止会暂停本次自动启动。
+
+
+【方式 B：打包成可分发 exe（给别的电脑用）】
+  双击「一键打包.bat」，它会：
+    1. 建虚拟环境并安装依赖
+    2. 用 PyInstaller 把 app.py + 监听脚本 + 密钥工具 + 透明帧
+       全部打进 dist\WeChatNotifier\ 目录
+  把整个 dist\WeChatNotifier 文件夹压缩分发即可，对方无需装 Python。
+  注意：不同 Windows 版本的系统通知依赖 Toast，动画走透明 PNG 帧，
+  不依赖 Media Foundation，兼容性好。
+
+
+【密钥说明（重要）】
+  - all_keys.json 等同于你全部聊天记录的解密能力，请勿上传 git 或分享。
+  - 微信升级 / 换账号 / 迁移数据目录后密钥会失效，需重新运行首次设置。
+  - 微信 4.1.10+ 不再把明文 key 缓存在内存，密钥工具会扫描运行时
+    Config.Cipher 对象；若版本更新导致偏移变化，可用 set-passphrase 或
+    --import 手动兜底。
+
+
+【透明帧来源】
+  ..\shared\assets\cat_alpha 是从绿幕视频逐帧键控出来的 1280x720 RGBA 帧，
+  由 ..\shared\tools\make_green_alpha.py 生成（需 numpy/scipy/Pillow），
+  打包时由 build.spec 复制到 dist\WeChatNotifier\cat_alpha，正常分发无需重新生成。

@@ -2,7 +2,7 @@
 """把纯绿幕视频抽出的帧序列转成透明底 PNG 序列帧。
 
 用法:
-    python3 tools/make_green_alpha.py <绿幕帧目录> <输出目录>
+    python3 shared/tools/make_green_alpha.py <绿幕帧目录> shared/assets/cat_alpha
 
 原理:
   * 绿幕颜色稳定（约 RGB 155,201,130），用「绿色优势」g - max(r,b) 做色度键：

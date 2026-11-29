@@ -1,0 +1,31 @@
+{
+  "_targets_help": "可同时监听多个群和好友；填了 targets 就优先用 targets，否则用下面的 group_name/friend_name。type 只能是 group 或 friend；单个目标可加 exclude_self 覆盖全局设置。监听自己给自己发消息时，把该目标的 exclude_self 设为 false。",
+  "targets": [
+    {
+      "type": "group",
+      "name": "",
+      "username": ""
+    },
+    {
+      "type": "friend",
+      "name": "",
+      "username": "",
+      "exclude_self": false
+    }
+  ],
+
+  "group_name": "",
+  "group_username": "",
+  "friend_name": "",
+  "friend_username": "",
+
+  "account_dir": "",
+  "keys_file": "all_keys.json",
+  "state_file": "state.json",
+
+  "poll_interval": 2,
+  "notify_style": "banner",
+  "notify_sound": true,
+  "exclude_self": true,
+  "max_chars": 180
+}

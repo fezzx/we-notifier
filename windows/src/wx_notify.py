@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""微信群/好友新消息 macOS 桌面通知（只读本地加密数据库）。
+"""微信群/好友新消息 Windows 桌面通知（只读本地加密数据库）。
 
 子命令：
   list-groups   列出本机可识别的群聊名称与 username
   list-friends  列出本机可识别的好友昵称/备注与 username
-  list-targets  输出全部群/好友的 JSON（供状态栏 App 的勾选界面使用）
+  list-targets  输出全部群/好友的 JSON（供托盘 App 的勾选界面使用）
   init          解析监听目标并初始化游标（不弹通知）
   once          单次轮询，只打印不弹通知（用于验证）
   run           常驻轮询并弹窗通知
@@ -32,8 +32,12 @@ from pathlib import Path
 
 from Crypto.Cipher import AES
 
-APP_DIR = Path(__file__).resolve().parent          # 脚本目录（打包后在 .app 内，只读）
-RESOURCE_DIR = APP_DIR.parent                     # 打包后为 Contents/Resources
+# 打包后 _MEIPASS 为临时解压目录，源码运行时为脚本所在目录
+def _app_dir() -> Path:
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+APP_DIR = _app_dir()
+RESOURCE_DIR = APP_DIR
 
 
 def _default_config_path() -> Path | None:
@@ -50,12 +54,13 @@ def _default_config_path() -> Path | None:
 
 
 def _data_dir() -> Path:
-    """所有可写数据放在用户目录，绝不写入 .app bundle（签名后不可修改）。"""
+    """所有可写数据放在 %APPDATA%\\WeChatNotifier，绝不写入 exe 安装目录。"""
     override = os.environ.get("WX_DATA_DIR")
     path = (
         Path(override).expanduser()
         if override
-        else Path.home() / "Library/Application Support/WeChatNotifier"
+        else (Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+              / "WeChatNotifier")
     )
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -174,10 +179,39 @@ def parse_targets(cfg: dict) -> list[dict]:
 
 
 def find_xwechat_root() -> Path:
-    root = Path.home() / "Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"
-    if not root.is_dir():
-        raise SystemExit(f"找不到微信数据目录：{root}")
-    return root
+    """定位 Windows 微信 4.x 的 xwechat_files 根目录。
+
+    真实数据根目录可能写在 %APPDATA%\\Tencent\\xwechat\\config\\*.ini
+    （一行路径，可能是 D:\\微信 这种迁移后的位置），也可能在默认的
+    %USERPROFILE%\\Documents\\xwechat_files。按最近使用排序返回含
+    db_storage 的根目录。
+    """
+    candidates: list[Path] = []
+    appdata = os.environ.get("APPDATA", "")
+    config_dir = Path(appdata) / "Tencent" / "xwechat" / "config" if appdata else None
+    if config_dir and config_dir.is_dir():
+        for ini in config_dir.glob("*.ini"):
+            content = None
+            for enc in ("utf-8", "gbk"):
+                try:
+                    content = ini.read_text(encoding=enc).strip()
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if content:
+                p = Path(content).expanduser()
+                if p.is_dir():
+                    candidates.append(p)
+    docs = Path.home() / "Documents" / "xwechat_files"
+    if docs.is_dir():
+        candidates.append(docs)
+    if not candidates:
+        raise SystemExit("找不到微信数据目录：既没有 xwechat config ini，也没有 Documents\\xwechat_files")
+
+    def newest(p: Path) -> float:
+        return max((d.stat().st_mtime for d in p.glob("*/db_storage")), default=p.stat().st_mtime)
+
+    return max(candidates, key=newest)
 
 
 def detect_account(root: Path) -> Path:
@@ -197,7 +231,7 @@ def load_keys(path: Path) -> dict[str, str]:
     if not path.exists():
         raise SystemExit(
             f"密钥文件不存在：{path}\n"
-            "请运行安装包里的「首次设置.command」提取密钥（微信 4.1+ 需先重签名并重新登录）。"
+            "请运行安装包里的「首次设置.bat」提取密钥（微信 4.1+ 需先重签名并重新登录）。"
         )
     raw = json.loads(path.read_text(encoding="utf-8"))
     result: dict[str, str] = {}
@@ -434,7 +468,7 @@ def list_contacts(sc: EncryptedStore, contact_db: Path, kind: str) -> None:
 
 
 def list_targets_json(sc: EncryptedStore, contact_db: Path) -> None:
-    """供状态栏 App 的勾选界面使用：输出真正的好友与群聊。
+    """供托盘 App 的勾选界面使用：输出真正的好友与群聊。
 
     contact 表还缓存了大量 local_type=3 的非好友记录（群成员、临时会话、
     早已删除但本地未清理的联系人），这些在微信通讯录里根本看不到，
@@ -627,6 +661,54 @@ def format_message(
     return sender, time_str, body.strip()
 
 
+def windows_toast(title: str, subtitle: str, body: str, sound: bool = True) -> None:
+    """调用 Windows 10+ 系统通知（Toast），无需第三方库。
+
+    通过临时 PS1 脚本 + UTF-8 JSON 参数传递，避免中文/引号转义问题。
+    失败时静默降级——托盘 App 的动画与消息卡片仍是主通知通道。
+    """
+    import tempfile
+    payload = {
+        "title": str(title or "微信消息"),
+        "subtitle": str(subtitle or ""),
+        "body": str(body or ""),
+        "sound": bool(sound),
+    }
+    ps = """$ErrorActionPreference = 'Stop'
+$jsonPath = $args[0]
+$d = Get-Content -LiteralPath $jsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+try {
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    $template = [Windows.UI.Notifications.ToastTemplateType]::ToastText02
+    $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent($template)
+    $texts = $xml.GetElementsByTagName("text")
+    $head = $d.title
+    if ($d.subtitle) { $head = "$head  $($d.subtitle)" }
+    $texts.Item(0).AppendChild($xml.CreateTextNode($head)) | Out-Null
+    $texts.Item(1).AppendChild($xml.CreateTextNode($d.body)) | Out-Null
+    if ($d.sound) {
+        $audio = $xml.CreateElement("audio")
+        $audio.SetAttribute("src", "ms-winsoundevent:Notification.Default")
+        $xml.DocumentElement.AppendChild($audio) | Out-Null
+    }
+    $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("WeChatNotifier").Show($toast)
+} catch {
+    # 通知不可用（非交互会话）时不影响主流程
+}"""
+    with tempfile.TemporaryDirectory() as td:
+        jp = Path(td) / "toast.json"
+        pp = Path(td) / "toast.ps1"
+        jp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        pp.write_text(ps, encoding="utf-8-sig")
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(pp), str(jp)],
+            capture_output=True, timeout=12,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+
 def apple_quote(text: str) -> str:
     clean = str(text).replace("\\", "\\\\").replace('"', '\\"')
     clean = clean.replace("\r", " ").replace("\n", " ")
@@ -637,23 +719,11 @@ def notify(cfg: dict, group_name: str, sender: str, time_str: str, body: str) ->
     title = group_name
     subtitle = f"{sender}" + (f" · {time_str}" if time_str else "")
     body = body[: int(cfg["max_chars"])]
-    if cfg.get("notify_style") == "dialog":
-        script = (
-            'tell application "System Events" to display dialog '
-            f'{apple_quote(body)} with title {apple_quote(title)} '
-            f'buttons {{"好"}} default button 1'
-        )
-    else:
-        sound = ' sound name "Ping"' if cfg.get("notify_sound") else ""
-        script = (
-            f"display notification {apple_quote(body)} with title {apple_quote(title)} "
-            f"subtitle {apple_quote(subtitle)}{sound}"
-        )
     try:
-        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        windows_toast(title, subtitle, body, sound=bool(cfg.get("notify_sound")))
     except Exception as exc:
         log(f"通知失败：{exc}")
-    # 写入信号文件，供 macOS 状态栏应用触发桌面宠物动画
+    # 写入信号文件，供 Windows 托盘应用触发桌面宠物动画
     try:
         signal_dir = DATA_DIR
         signal = {
@@ -870,6 +940,14 @@ def main() -> None:
         save_state(state_path, state)
         log(f"状态已保存：{state_path}，不会回放历史消息。")
         return
+
+    if args.command == "run" and not state.get("cursors"):
+        # 托盘 App 自动拉起时不会先手动 init：这里把游标对齐到当前历史末尾，
+        # 避免把旧消息当成新消息弹出来。
+        log("游标未初始化，自动对齐到当前历史位置（不回放历史消息）。")
+        initialize_cursors(sc, account_dir, targets, state)
+        state["targets_signature"] = target_signature(targets)
+        save_state(state_path, state)
 
     contacts = load_contact_map(sc, contact_db)
     my_wxid = detect_my_wxid(cfg, account_dir, sc, contact_db)

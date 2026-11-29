@@ -3,9 +3,9 @@
 
 用法（需 numpy / scipy / Pillow，本机用 miniconda python3 运行）:
 
-    swiftc -O tools/extract_frames.swift -o /tmp/wx_extract_frames
+    swiftc -O shared/tools/extract_frames.swift -o /tmp/wx_extract_frames
     /tmp/wx_extract_frames "白色动漫猫桌面动画.mp4" /tmp/orig_seq
-    python3 tools/make_alpha_frames.py /tmp/orig_seq assets/cat_alpha
+    python3 shared/tools/make_alpha_frames.py /tmp/orig_seq shared/assets/cat_alpha
 
 原理: 原视频里浅灰底板、「豆包 AI 生成」白字、淡蓝 logo、右下播放按钮、
 棕色地面线几乎完全静止，只有白猫在动。取多帧中值当背景板，逐帧差分后

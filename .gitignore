@@ -1,29 +1,39 @@
 # ============================================================
 # 隐私数据（绝对不要上传：微信数据库密钥、解密后的聊天数据）
+# 规则按文件名匹配，mac/ windows/ 及用户目录下的同名文件都会被忽略
 # ============================================================
 all_keys.json
-decrypted_cache/
-state.json
 config.json
+state.json
+notify_signal.jsonl
+decrypted_cache/
 *.db
 *.db-wal
 *.db-shm
 
+# 例外：两个平台的默认配置模板需要随源码分发
+!mac/packaging/config.default.json
+!windows/defaults/config.json
+
 # ============================================================
-# 构建产物（可通过 packaging/build.sh 重新生成）
+# 构建产物（可由各平台打包脚本重新生成）
 # ============================================================
-WeChatNotifier.app/
 dist/
+mac/dist/
+windows/dist/
+windows/build/
+WeChatNotifier.app/
+mac/WeChatNotifier.app/
 *.dmg
 *.ipa
 find_all_keys_macos
 
 # ============================================================
-# 动画帧序列（40M，由 tools/make_green_alpha.py + cat.mp4 重新生成）
-# 如需随仓库分发，删掉下面这一行即可
+# 动画帧序列（40M，由 shared/tools/make_green_alpha.py 重新生成）
+# 绿幕原片 shared/assets-source/cat.mp4 是随仓库跟踪的生成源，不忽略
 # ============================================================
-assets/cat_alpha/
-assets/cat_frames/
+shared/assets/cat_alpha/
+shared/assets/cat_frames/
 
 # ============================================================
 # Python

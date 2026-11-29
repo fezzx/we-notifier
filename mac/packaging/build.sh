@@ -3,8 +3,10 @@
 # 只在本机运行；产物在 dist/。
 set -euo pipefail
 
-ROOT="${0:A:h:h}"
-PACK="$ROOT/packaging"
+ROOT="${0:A:h:h:h}"          # 仓库根
+MAC="$ROOT/mac"
+SHARED="$ROOT/shared"
+PACK="$MAC/packaging"
 DIST="$ROOT/dist"
 APP="$DIST/WeChatNotifier.app"
 RES="$APP/Contents/Resources"
@@ -33,9 +35,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.12</string>
+    <string>1.13</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>15</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -58,22 +60,22 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 echo "==> 编译 Swift 状态栏应用"
-swiftc -O "$ROOT/StatusBarApp/main.swift" -o "$APP/Contents/MacOS/WeChatNotifier"
+swiftc -O "$MAC/StatusBarApp/main.swift" -o "$APP/Contents/MacOS/WeChatNotifier"
 
 echo "==> 复制脚本、默认配置与绿幕抠像透明帧序列"
 mkdir -p "$RES/scripts" "$RES/defaults" "$RES/setup" "$RES/media"
-if [[ ! -s "$ROOT/assets/cat_alpha/f000.png" ]] || \
-   [[ $(ls "$ROOT/assets/cat_alpha"/f*.png 2>/dev/null | wc -l) -lt 200 ]]; then
-  echo "缺少 assets/cat_alpha（透明帧序列），请先运行 tools/make_green_alpha.py" >&2
+if [[ ! -s "$SHARED/assets/cat_alpha/f000.png" ]] || \
+   [[ $(ls "$SHARED/assets/cat_alpha"/f*.png 2>/dev/null | wc -l) -lt 200 ]]; then
+  echo "缺少 shared/assets/cat_alpha（透明帧序列），请先运行 shared/tools/make_green_alpha.py" >&2
   exit 1
 fi
 # 唯一动画资源是 1280x720 透明 PNG 帧；绿幕原片 cat.mp4 与旧帧都不随包分发
 rm -rf "$RES/media/cat_frames" "$RES/media/cat.mp4" "$RES/media/cat_alpha"
-cp -R "$ROOT/assets/cat_alpha" "$RES/media/cat_alpha"
+cp -R "$SHARED/assets/cat_alpha" "$RES/media/cat_alpha"
 # 状态栏白猫图标（放 Resources 根，Bundle.main.url(forResource:) 直接加载）
-cp "$ROOT/assets/status_cat.png" "$RES/status_cat.png"
-cp "$ROOT/wx_notify.py" "$RES/scripts/wx_notify.py"
-cp "$ROOT/reference/wcdb_key_tool_macos.py" "$RES/scripts/wcdb_key_tool_macos.py"
+cp "$SHARED/assets/status_cat.png" "$RES/status_cat.png"
+cp "$MAC/wx_notify.py" "$RES/scripts/wx_notify.py"
+cp "$MAC/tools/wcdb_key_tool_macos.py" "$RES/scripts/wcdb_key_tool_macos.py"
 cp "$PACK/config.default.json" "$RES/defaults/config.json"
 # 内置一份首次设置脚本：由 App 写出到用户目录后再打开，绕开 Gatekeeper 对下载脚本的拦截
 cp "$PACK/首次设置.command" "$RES/setup/首次设置.command"

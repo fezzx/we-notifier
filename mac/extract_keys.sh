@@ -3,9 +3,15 @@ set -euo pipefail
 
 DIR="${0:A:h}"
 APP="/Applications/WeChat.app"
-TOOL="$DIR/reference/wcdb_key_tool_macos.py"
-OUT="$DIR/all_keys.json"
-CONFIG="$DIR/config.json"
+TOOL="$DIR/tools/wcdb_key_tool_macos.py"
+# 与 wx_notify.py 一致：可写数据都在用户目录，不写回仓库
+DATA="${WX_DATA_DIR:-$HOME/Library/Application Support/WeChatNotifier}"
+OUT="$DATA/all_keys.json"
+CONFIG="$DATA/config.json"
+mkdir -p "$DATA"
+if [[ ! -f "$CONFIG" && -f "$DIR/packaging/config.default.json" ]]; then
+  cp "$DIR/packaging/config.default.json" "$CONFIG"
+fi
 
 cd "$DIR"
 

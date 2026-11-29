@@ -672,6 +672,20 @@ private struct ContactTarget {
 }
 
 private let wxConfigDidChange = NSNotification.Name("WXConfigDidChange")
+private let wxAutoListenDidChange = NSNotification.Name("WXAutoListenDidChange")
+private let autoListenDefaultsKey = "WXAutoListenEnabled"
+
+/// 自动启动监听开关：默认开启；手动点「停止监听」会暂停本次自动启动。
+private func autoListenEnabled() -> Bool {
+    let d = UserDefaults.standard
+    if d.object(forKey: autoListenDefaultsKey) == nil { return true }
+    return d.bool(forKey: autoListenDefaultsKey)
+}
+
+private func setAutoListenEnabled(_ enabled: Bool) {
+    UserDefaults.standard.set(enabled, forKey: autoListenDefaultsKey)
+    NotificationCenter.default.post(name: wxAutoListenDidChange, object: nil)
+}
 
 /// 从本机微信通讯录加载群/好友，勾选后写回 config.json 的 targets。
 private final class TargetPickerController: NSObject,
@@ -1079,7 +1093,13 @@ class MainViewController: NSViewController {
         super.viewDidLoad()
         NotificationCenter.default.addObserver(self, selector: #selector(refreshStatus),
                                                name: wxConfigDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(autoSettingChanged),
+                                               name: wxAutoListenDidChange, object: nil)
         refreshStatus()
+    }
+
+    @objc private func autoSettingChanged() {
+        if autoListenEnabled() { tryAutoStart() }
     }
 
     private func addLabel(_ text: String, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat,
@@ -1199,6 +1219,31 @@ class MainViewController: NSViewController {
 
     // MARK: 状态检查
 
+    /// 配置里真正填了名字/账号的监听对象，过滤默认模板的空占位项。
+    private func configuredTargetNames() -> [String] {
+        var names: [String] = []
+        guard let data = FileManager.default.contents(atPath: configPath),
+              let cfg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return names
+        }
+        if let targets = cfg["targets"] as? [[String: Any]], !targets.isEmpty {
+            for t in targets {
+                let type = (t["type"] as? String) ?? ""
+                let name = ((t["name"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+                let user = ((t["username"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+                let display = name.isEmpty ? user : name
+                if display.isEmpty || display.hasPrefix("请填写") { continue }
+                names.append((type == "group" ? "群·" : "好友·") + display)
+            }
+        } else {
+            for (key, prefix) in [("group_name", "群·"), ("friend_name", "好友·")] {
+                let v = ((cfg[key] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+                if !v.isEmpty && !v.hasPrefix("请填写") { names.append(prefix + v) }
+            }
+        }
+        return names
+    }
+
     private func checkStates() -> [StatusItem] {
         var items: [StatusItem] = []
 
@@ -1219,31 +1264,7 @@ class MainViewController: NSViewController {
         }
         items.append(StatusItem(title: "数据库密钥", value: keyValue, ok: keyOK))
 
-        var names: [String] = []
-        if let data = FileManager.default.contents(atPath: configPath),
-           let cfg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            var usedTargets = false
-            if let targets = cfg["targets"] as? [[String: Any]], !targets.isEmpty {
-                usedTargets = true
-                for t in targets {
-                    let type = (t["type"] as? String) ?? ""
-                    let name = ((t["name"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
-                    let user = ((t["username"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
-                    let display = name.isEmpty ? user : name
-                    if !display.isEmpty {
-                        names.append((type == "group" ? "群·" : "好友·") + display)
-                    }
-                }
-            }
-            if !usedTargets {
-                if let g = cfg["group_name"] as? String, !g.isEmpty, !g.hasPrefix("请填写") {
-                    names.append("群·" + g)
-                }
-                if let f = cfg["friend_name"] as? String, !f.isEmpty, !f.hasPrefix("请填写") {
-                    names.append("好友·" + f)
-                }
-            }
-        }
+        let names = configuredTargetNames()
         let targetValue = names.isEmpty ? "未配置" : names.joined(separator: "、")
         if targetValue.count > 34 {
             let prefix = String(targetValue.prefix(33))
@@ -1258,9 +1279,16 @@ class MainViewController: NSViewController {
            let cursors = state["cursors"] as? [String: Any] {
             cursorCount = cursors.count
         }
-        items.append(StatusItem(title: "游标状态",
-                                value: cursorCount > 0 ? "已初始化 (\(cursorCount) 个目标)" : "未初始化（建议先 init）",
-                                ok: cursorCount > 0))
+        if cursorCount > 0 {
+            items.append(StatusItem(title: "游标状态",
+                                    value: "已初始化 (\(cursorCount) 个目标)", ok: true))
+        } else if !names.isEmpty {
+            items.append(StatusItem(title: "游标状态",
+                                    value: "启动后自动初始化（不回放历史）", ok: true))
+        } else {
+            items.append(StatusItem(title: "游标状态",
+                                    value: "未初始化（请先选择对象）", ok: false))
+        }
 
         let runtime = resolvePython()
         items.append(StatusItem(title: "Python 环境",
@@ -1320,15 +1348,37 @@ class MainViewController: NSViewController {
     // MARK: 按钮操作
 
     /// 供 open "wechatnotifier://start" 等外部入口复用面板里的启动逻辑。
-    func startListening() { startListener() }
+    func startListening() { launchListener(automatic: false) }
 
-    @objc private func startListener() {
+    /// 状态齐备就自动拉起监听；监听器意外退出后也会自愈重启。
+    func tryAutoStart() {
+        guard autoListenEnabled() else { return }
+        if !firstPID(runCommand("/usr/bin/pgrep", ["-fl", "wx_notify.py run"]).0).isEmpty { return }
+        let wechatPID = firstPID(runCommand("/usr/bin/pgrep", ["-x", "WeChat"]).0)
+        guard !wechatPID.isEmpty else { return }
+        guard let data = FileManager.default.contents(atPath: keysPath),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              json.keys.filter({ !$0.hasPrefix("_") }).count > 0 else { return }
+        guard !configuredTargetNames().isEmpty else { return }
+        guard resolvePython() != nil else { return }
+        logAutoStart("conditions ready, auto start listener")
+        launchListener(automatic: true)
+    }
+
+    @objc private func startListener() { launchListener(automatic: false) }
+
+    private func launchListener(automatic: Bool) {
+        if !automatic { setAutoListenEnabled(true) }
         let existing = firstPID(runCommand("/usr/bin/pgrep", ["-fl", "wx_notify.py run"]).0)
         if !existing.isEmpty {
             refreshStatus()
             return
         }
         guard let runtime = resolvePython() else {
+            if automatic {
+                logAutoStart("auto start skipped: no python runtime")
+                return
+            }
             let alert = NSAlert()
             alert.messageText = "缺少 Python 运行环境"
             alert.informativeText = "请双击安装包里的「首次设置.command」安装依赖，然后重启本应用。"
@@ -1353,6 +1403,10 @@ class MainViewController: NSViewController {
             try p.run()
             listenerProcess = p
         } catch {
+            if automatic {
+                logAutoStart("auto start failed: \(error.localizedDescription)")
+                return
+            }
             let alert = NSAlert()
             alert.messageText = "启动失败"
             alert.informativeText = error.localizedDescription
@@ -1364,6 +1418,8 @@ class MainViewController: NSViewController {
     }
 
     @objc private func stopListener() {
+        // 手动停止 = 暂停自动启动，避免刚停掉又被自动检查拉起来
+        setAutoListenEnabled(false)
         listenerProcess?.terminate()
         listenerProcess = nil
         _ = runCommand("/usr/bin/pkill", ["-f", "wx_notify.py run"])
@@ -1554,6 +1610,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var fallbackWindow: NSWindow?
     private lazy var windowVC = MainViewController()
     private var urlPicker: TargetPickerController?
+    private var autoTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -1570,6 +1627,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.mainVC.refreshStatus()
         }
         signalMonitor.start()
+        // 每 2.5 秒自动检查状态；条件齐备就启动监听，监听意外退出也会自动拉起
+        autoTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            self?.mainVC.tryAutoStart()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.mainVC.tryAutoStart()
+        }
         // 自动注册开机自启（仅当尚未注册时）
         if #available(macOS 13.0, *) {
             let s = SMAppService.mainApp
@@ -1637,6 +1701,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                                       action: #selector(showMenuPanel), keyEquivalent: "")
             openItem.target = self
             menu.addItem(openItem)
+            let autoItem = NSMenuItem(
+                title: autoListenEnabled() ? "自动启动监听：已开启（点此暂停）"
+                                           : "自动启动监听：已暂停（点此恢复）",
+                action: #selector(toggleAutoListen), keyEquivalent: "")
+            autoItem.target = self
+            menu.addItem(autoItem)
             let closeItem = NSMenuItem(title: "关闭猫动画",
                                        action: #selector(PetAnimationController.closeAnimation),
                                        keyEquivalent: "")
@@ -1661,6 +1731,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showMenuPanel() { showMainWindow("status-menu") }
+
+    @objc private func toggleAutoListen() {
+        setAutoListenEnabled(!autoListenEnabled())
+        logAutoStart(autoListenEnabled() ? "menu: auto listen on" : "menu: auto listen off")
+        if autoListenEnabled() { mainVC.tryAutoStart() }
+    }
 
     /// 退出：停掉动画与后台监听进程，状态栏图标随即消失。
     /// 用 SIGTERM 给 wx_notify.py 清理游标的机会，避免下次启动重复通知。
