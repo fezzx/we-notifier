@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -166,6 +167,99 @@ def wechat_running() -> bool:
         return True
     out, _ = run_cmd(["tasklist", "/FI", "IMAGENAME eq WeChat.exe", "/NH"], 8)
     return "WeChat.exe" in out
+
+
+# ---------------------------------------------------------------- 微信登录状态
+def _status_xwechat_root() -> Path | None:
+    """轻量定位微信 4.x 数据根目录（与 wx_notify.find_xwechat_root 同逻辑）。"""
+    candidates: list[Path] = []
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        cfg = Path(appdata) / "Tencent" / "xwechat" / "config"
+        if cfg.is_dir():
+            for ini in cfg.glob("*.ini"):
+                try:
+                    text = ini.read_text(encoding="utf-8").strip()
+                except UnicodeDecodeError:
+                    try:
+                        text = ini.read_text(encoding="gbk").strip()
+                    except Exception:
+                        continue
+                except Exception:
+                    continue
+                if text:
+                    p = Path(text).expanduser()
+                    if p.is_dir():
+                        candidates.append(p)
+    docs = Path.home() / "Documents" / "xwechat_files"
+    if docs.is_dir():
+        candidates.append(docs)
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda p: max((d.stat().st_mtime for d in p.glob("*/db_storage")), default=p.stat().st_mtime),
+    )
+
+
+def _status_message_db() -> Path | None:
+    """取当前（最近使用）账号下最新的一条消息库文件。"""
+    root = _status_xwechat_root()
+    if root is None:
+        return None
+    try:
+        accounts = [d for d in root.iterdir() if d.is_dir() and (d / "db_storage").is_dir()]
+    except OSError:
+        return None
+    if not accounts:
+        return None
+    account = max(accounts, key=lambda d: d.stat().st_mtime)
+    msg = account / "db_storage" / "message"
+    if not msg.is_dir():
+        return None
+    try:
+        dbs = list(msg.glob("*.db")) + list(msg.glob("*.db-wal"))
+    except OSError:
+        return None
+    return max(dbs, key=lambda p: p.stat().st_mtime) if dbs else None
+
+
+def _file_exclusively_locked(path: Path) -> bool:
+    """独占打开失败且错误码为 32（共享冲突）→ 文件被微信持有 → 已登录。
+
+    Windows 没有 lsof，但可以用 CreateFileW(dwShareMode=0) 探测：
+    微信登录后会保持消息库连接，独占打开必然冲突；停在登录界面时
+    数据库未打开，独占打开会成功。
+    """
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.GetLastError.restype = ctypes.c_uint32
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        OPEN_EXISTING = 3
+        handle = k32.CreateFileW(
+            str(path), GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, 0, None
+        )
+        if handle in (None, ctypes.c_void_p(-1).value):
+            return k32.GetLastError() == 32  # ERROR_SHARING_VIOLATION
+        k32.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    except Exception:
+        return False
+
+
+def wechat_login_state(running: bool | None = None) -> str:
+    """返回 '已登录' / '未登录' / '未知'，供状态检查行展示。"""
+    if running is None:
+        running = wechat_running()
+    if not running:
+        return "未登录"
+    db = _status_message_db()
+    if db is None:
+        # 进程在跑但还没有账号数据库，通常是停在扫码/登录界面
+        return "未登录"
+    return "已登录" if _file_exclusively_locked(db) else "未登录"
 
 
 def keys_count() -> int:
@@ -615,7 +709,8 @@ class MainPanel(QtWidgets.QWidget):
     def _check_states(self):
         items = []
         running = wechat_running()
-        items.append(("运行中" if running else "未运行", running))
+        client_value = ("运行中 · " + wechat_login_state(running)) if running else "未运行"
+        items.append((client_value, running))
 
         n = keys_count()
         items.append((f"已就绪 ({n} 个库密钥)" if n else "未提取，点本行运行首次设置", n > 0))
@@ -793,6 +888,9 @@ class TrayApp(QtWidgets.QApplication):
     def _auto_tick(self):
         if self.auto_action.isChecked() != self.panel.auto_start_enabled:
             self.auto_action.setChecked(self.panel.auto_start_enabled)
+        # 面板开着时同步刷新状态显示（含微信登录状态），否则会一直停留旧值
+        if self.panel.isVisible():
+            self.panel.refresh()
         self.panel.try_auto_start()
 
     def _icon(self) -> QtGui.QIcon:

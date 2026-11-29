@@ -1244,12 +1244,38 @@ class MainViewController: NSViewController {
         return names
     }
 
+    /// 微信「退出登录」后进程仍在，且仍持有 wxid_* 目录下的 MMKV/config 缓存，
+    /// 但不再持有消息库与 login_config。只有真正登录后才会打开这两类文件，
+    /// 因此用它们作为已登录信号，避免退登后误判。
+    private func wechatLoginState(pid: String) -> String {
+        guard !pid.isEmpty else { return "未登录" }
+        let out = runCommand("/usr/sbin/lsof", ["-nP", "-p", pid, "-Fn"]).0
+        let loggedIn = out.split(separator: "\n").contains { line in
+            guard line.hasPrefix("n/") else { return false }
+            guard let range = line.range(of: "/xwechat_files/wxid_") else { return false }
+            let tail = String(line[range.lowerBound...])
+            // 登录后才持有的信号：login_configv2 本体，或消息库主文件 .db
+            // （排除 -shm/-wal），退登后残留的 MMKV/key_info 不算。
+            if tail.contains("/config/login_configv2") { return true }
+            guard let msgRange = tail.range(of: "/db_storage/message/") else { return false }
+            let file = String(tail[msgRange.upperBound...])
+            return file.hasSuffix(".db") && !file.contains("-shm") && !file.contains("-wal")
+        }
+        return loggedIn ? "已登录" : "未登录"
+    }
+
     private func checkStates() -> [StatusItem] {
         var items: [StatusItem] = []
 
         let wechatPID = firstPID(runCommand("/usr/bin/pgrep", ["-x", "WeChat"]).0)
+        let wechatValue: String
+        if wechatPID.isEmpty {
+            wechatValue = "未运行"
+        } else {
+            wechatValue = "运行中 (PID \(wechatPID)) · \(wechatLoginState(pid: wechatPID))"
+        }
         items.append(StatusItem(title: "微信客户端",
-                                value: wechatPID.isEmpty ? "未运行" : "运行中 (PID \(wechatPID))",
+                                value: wechatValue,
                                 ok: !wechatPID.isEmpty))
 
         var keyValue = "未提取，点本行运行首次设置"
@@ -1627,8 +1653,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.mainVC.refreshStatus()
         }
         signalMonitor.start()
-        // 每 2.5 秒自动检查状态；条件齐备就启动监听，监听意外退出也会自动拉起
+        // 每 2.5 秒自动检查状态：刷新面板显示（含微信登录状态），
+        // 条件齐备就启动监听，监听意外退出也会自动拉起
         autoTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            self?.mainVC.refreshStatus()
             self?.mainVC.tryAutoStart()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
