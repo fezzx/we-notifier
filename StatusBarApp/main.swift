@@ -1666,13 +1666,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// 用 SIGTERM 给 wx_notify.py 清理游标的机会，避免下次启动重复通知。
     @objc private func quitApp() {
         PetAnimationController.shared.closeAnimation()
-        DispatchQueue.global(qos: .utility).async {
-            let task = Process()
-            task.launchPath = "/usr/bin/pkill"
-            task.arguments = ["-f", "wx_notify.py run"]
-            try? task.run()
-            task.waitUntilExit()
-        }
+        // 同步等 pkill 结束，确保退出前监听进程已停止
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        task.arguments = ["-f", "wx_notify.py run"]
+        try? task.run()
+        task.waitUntilExit()
         NSApp.terminate(nil)
     }
 
