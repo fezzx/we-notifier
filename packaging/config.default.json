@@ -1,0 +1,19 @@
+{
+  "_说明": "监听对象请在 App 面板点「选择对象」，从微信通讯录里勾选后保存；本文件由界面自动维护，无需手动填写。",
+  "targets": [],
+
+  "group_name": "请填写群名",
+  "group_username": "",
+  "friend_name": "请填写好友昵称/备注",
+  "friend_username": "",
+
+  "account_dir": "",
+  "keys_file": "all_keys.json",
+  "state_file": "state.json",
+
+  "poll_interval": 2,
+  "notify_style": "banner",
+  "notify_sound": true,
+  "exclude_self": true,
+  "max_chars": 180
+}
