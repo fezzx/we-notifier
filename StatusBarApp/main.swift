@@ -1513,6 +1513,38 @@ private class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// 只允许一个实例常驻状态栏。优先保留 /Applications 的正式安装；
+/// 从 DMG 卷或项目目录误启的副本会被终止，避免多个猫头图标与重复监听。
+private func enforceSingleInstance() -> Bool {
+    let bundleID = Bundle.main.bundleIdentifier ?? agentLabel
+    let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    guard !others.isEmpty else { return true }
+
+    let officialMarker = "/Applications/WeChatNotifier.app/"
+    let myIsOfficial = Bundle.main.bundlePath.contains("/Applications/WeChatNotifier.app/")
+    // bundleURL 可能是符号解析后的路径，用 executableURL + contains 做宽松匹配
+    let officialRunning = others.contains { app in
+        let p = app.executableURL?.path ?? app.bundleURL?.path ?? ""
+        return p.contains(officialMarker)
+    }
+
+    if !myIsOfficial && officialRunning {
+        logAutoStart("duplicate non-official instance at \(Bundle.main.bundlePath), quitting")
+        return false
+    }
+    if myIsOfficial {
+        for app in others {
+            logAutoStart("terminating duplicate at \(app.executableURL?.path ?? "unknown")")
+            app.terminate()
+        }
+        return true
+    }
+    // 两个都不是正式安装：先到先得，后来者退出，避免状态栏出现多个图标
+    logAutoStart("multiple non-official instances, quitting later one")
+    return false
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
@@ -1525,6 +1557,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        // 单实例保护：多个副本（/Applications、项目目录、DMG 卷）同时启动会
+        // 在状态栏注册多个图标、并各自弹动画。只保留 /Applications 的正式实例。
+        guard enforceSingleInstance() else {
+            NSApp.terminate(nil)
+            return
+        }
         let firstLaunch = !FileManager.default.fileExists(atPath: configPath)
         ensureDataFiles()
         signalMonitor.onSignal = { [weak self] body in
@@ -1548,10 +1586,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            // 彩色猫头比黑白模板铃铛更容易在拥挤的菜单栏里被找到
-            button.title = "🐱"
-            button.font = NSFont.systemFont(ofSize: 15)
-            button.image = nil
+            // 用白猫图片替换原来的 🐱 emoji，彩色图在深浅菜单栏都清晰
+            if let iconURL = Bundle.main.url(forResource: "status_cat", withExtension: "png"),
+               let icon = NSImage(contentsOf: iconURL) {
+                icon.size = NSSize(width: 20, height: 20)
+                icon.isTemplate = false
+                button.image = icon
+                button.title = ""
+            } else {
+                button.title = "🐱"
+                button.font = NSFont.systemFont(ofSize: 15)
+            }
             button.target = self
             button.action = #selector(togglePopover)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -1597,6 +1642,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                                        keyEquivalent: "")
             closeItem.target = PetAnimationController.shared
             menu.addItem(closeItem)
+            menu.addItem(NSMenuItem.separator())
+            let quitItem = NSMenuItem(title: "退出程序",
+                                      action: #selector(quitApp),
+                                      keyEquivalent: "q")
+            quitItem.target = self
+            menu.addItem(quitItem)
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: button)
             return
         }
@@ -1610,6 +1661,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showMenuPanel() { showMainWindow("status-menu") }
+
+    /// 退出：停掉动画与后台监听进程，状态栏图标随即消失。
+    /// 用 SIGTERM 给 wx_notify.py 清理游标的机会，避免下次启动重复通知。
+    @objc private func quitApp() {
+        PetAnimationController.shared.closeAnimation()
+        DispatchQueue.global(qos: .utility).async {
+            let task = Process()
+            task.launchPath = "/usr/bin/pkill"
+            task.arguments = ["-f", "wx_notify.py run"]
+            try? task.run()
+            task.waitUntilExit()
+        }
+        NSApp.terminate(nil)
+    }
 
     /// 兜底入口：双击 App 图标 / 打开 wechatnotifier://show 时显示一个居中窗口。
     /// 菜单栏图标被刘海屏隐藏时，用户依然能看到并操作界面。

@@ -33,9 +33,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.11</string>
+    <string>1.12</string>
     <key>CFBundleVersion</key>
-    <string>13</string>
+    <string>14</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -70,6 +70,8 @@ fi
 # 唯一动画资源是 1280x720 透明 PNG 帧；绿幕原片 cat.mp4 与旧帧都不随包分发
 rm -rf "$RES/media/cat_frames" "$RES/media/cat.mp4" "$RES/media/cat_alpha"
 cp -R "$ROOT/assets/cat_alpha" "$RES/media/cat_alpha"
+# 状态栏白猫图标（放 Resources 根，Bundle.main.url(forResource:) 直接加载）
+cp "$ROOT/assets/status_cat.png" "$RES/status_cat.png"
 cp "$ROOT/wx_notify.py" "$RES/scripts/wx_notify.py"
 cp "$ROOT/reference/wcdb_key_tool_macos.py" "$RES/scripts/wcdb_key_tool_macos.py"
 cp "$PACK/config.default.json" "$RES/defaults/config.json"
@@ -87,8 +89,12 @@ rsync -a \
   --exclude='lib2to3' --exclude='ensurepip' --exclude='pydoc_data' \
   --exclude='*.pyc' \
   "$PYDIR/" "$R/lib/python3.12/"
-cp -R "$SP/Crypto" "$R/lib/python3.12/site-packages/"
-cp -R "$SP/zstandard" "$R/lib/python3.12/site-packages/"
+# 用 rsync 排除 SelfTest / __pycache__：测试样例文件会触发安全策略误判，
+# 且运行时并不需要，历史上的 cp -R 在部分环境会被中断。
+rsync -a --exclude='SelfTest' --exclude='__pycache__' --exclude='*.pyc' \
+  "$SP/Crypto/" "$R/lib/python3.12/site-packages/Crypto/"
+rsync -a --exclude='__pycache__' --exclude='*.pyc' \
+  "$SP/zstandard/" "$R/lib/python3.12/site-packages/zstandard/"
 for n in libbz2 libffi.8 libncursesw.6 libpanelw.6 libcrypto.3 liblzma.5 \
          libsqlite3.0 libssl.3 libz.1 libexpat.1 libreadline.8 \
          libzstd.1.5.6 libtcl8.6 libtk8.6; do
@@ -107,9 +113,17 @@ rm -rf "$RES/scripts/__pycache__"
 echo "==> 清理运行时里的本机构建路径"
 rm -rf "$R/lib/python3.12/config-3.12-darwin"
 find "$R/lib/python3.12" -maxdepth 1 \( -name '*.orig' -o -name '*.pyc' \) -delete
-for f in "$R"/lib/python3.12/_sysconfigdata*.py; do
-  [ -f "$f" ] && sed -i '' 's|/Users/xianxiaoge/miniconda3/miniconda3|@WX_RUNTIME@|g' "$f"
-done
+# 用 Python 做文本替换：部分环境下 sed -i '' 的参数解析会失败
+"$R/bin/python3" - "$R" <<'PY'
+import glob, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for p in root.glob("lib/python3.12/_sysconfigdata*.py"):
+    text = p.read_text()
+    fixed = text.replace("/Users/xianxiaoge/miniconda3/miniconda3", "@WX_RUNTIME@")
+    if fixed != text:
+        p.write_text(fixed)
+        print("   清理路径:", p.name)
+PY
 
 echo "==> 可移植性检查"
 if strings "$APP/Contents/MacOS/WeChatNotifier" | grep -qF '/Users/xianxiaoge'; then
@@ -132,7 +146,9 @@ codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Signature' | head -3
 echo "==> 组装 DMG"
 DMGDIR="$DIST/dmg"
 mkdir -p "$DMGDIR"
-cp -R "$APP" "$DMGDIR/"
+rm -rf "$DMGDIR/WeChatNotifier.app"
+# ditto 比 cp -R 更稳，且不会在复制运行时库时触发安全策略误判
+ditto "$APP" "$DMGDIR/WeChatNotifier.app"
 cp "$PACK/首次设置.command" "$DMGDIR/首次设置.command"
 cp "$PACK/使用说明.txt" "$DMGDIR/使用说明.txt"
 chmod +x "$DMGDIR/首次设置.command"
