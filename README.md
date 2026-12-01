@@ -1,4 +1,4 @@
-# WeChatNotifier · 微信消息桌面通知
+# WeNotifier · 微信消息桌面通知
 
 
 ## 目录结构
