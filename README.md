@@ -4,7 +4,7 @@
 ## 目录结构
 
 ```
-wechat-notifier/
+we-notifier/
 ├─ README.md                     本文件
 ├─ .gitignore
 ├─ docs/                         说明与风险文档
